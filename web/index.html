@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Valhalla</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { font: 14px/1.4 system-ui, sans-serif; color: #1a1a1a; }
+    #map { position: absolute; inset: 0; }
+    #panel {
+      position: absolute; z-index: 500; top: 12px; left: 12px; width: 280px;
+      background: #fff; border: 1px solid #d0d0d0; border-radius: 6px;
+      box-shadow: 0 1px 4px rgba(0,0,0,.12); padding: 12px;
+    }
+    h1 { font-size: 16px; margin: 0 0 8px; font-weight: 600; }
+    label { display: block; margin: 8px 0 4px; font-size: 12px; color: #444; }
+    select, button { font: inherit; }
+    select { width: 100%; padding: 4px; }
+    .row { display: flex; gap: 8px; margin-top: 10px; }
+    button { flex: 1; padding: 6px 8px; cursor: pointer; }
+    #summary { margin-top: 10px; min-height: 1.2em; }
+    #steps { margin: 8px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; }
+    #steps li { margin: 0 0 4px; }
+    .hint { margin: 8px 0 0; color: #555; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <aside id="panel">
+    <h1>Valhalla</h1>
+    <label for="costing">Mode</label>
+    <select id="costing">
+      <option value="auto">Car</option>
+      <option value="bicycle">Bicycle</option>
+      <option value="pedestrian">Foot</option>
+    </select>
+    <div class="row">
+      <button id="clear" type="button">Clear</button>
+    </div>
+    <div id="summary">Click the map to set a start, then a destination.</div>
+    <ol id="steps"></ol>
+    <p class="hint">Routes use the local Valhalla server.</p>
+  </aside>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map = L.map("map", { zoomControl: false }).setView([52.52, 13.405], 13);
+    L.control.zoom({ position: "topright" }).addTo(map);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap"
+    }).addTo(map);
+
+    const points = [];
+    const markers = [];
+    let routeLine = null;
+    const summary = document.getElementById("summary");
+    const steps = document.getElementById("steps");
+    const costing = document.getElementById("costing");
+
+    function decodePolyline(str, precision) {
+      const factor = Math.pow(10, precision);
+      const coords = [];
+      let index = 0, lat = 0, lng = 0;
+      while (index < str.length) {
+        let shift = 0, result = 0, byte;
+        do {
+          byte = str.charCodeAt(index++) - 63;
+          result |= (byte & 0x1f) << shift;
+          shift += 5;
+        } while (byte >= 0x20);
+        lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+        shift = 0;
+        result = 0;
+        do {
+          byte = str.charCodeAt(index++) - 63;
+          result |= (byte & 0x1f) << shift;
+          shift += 5;
+        } while (byte >= 0x20);
+        lng += (result & 1) ? ~(result >> 1) : (result >> 1);
+        coords.push([lat / factor, lng / factor]);
+      }
+      return coords;
+    }
+
+    function clearRoute() {
+      points.length = 0;
+      markers.splice(0).forEach(function (m) { map.removeLayer(m); });
+      if (routeLine) {
+        map.removeLayer(routeLine);
+        routeLine = null;
+      }
+      steps.replaceChildren();
+      summary.textContent = "Click the map to set a start, then a destination.";
+    }
+
+    async function route() {
+      summary.textContent = "Routing…";
+      steps.replaceChildren();
+      const body = {
+        locations: points.map(function (p) { return { lat: p.lat, lon: p.lng }; }),
+        costing: costing.value,
+        directions_options: { units: "kilometers" }
+      };
+      const response = await fetch("/route", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        const message = (data.error || data.message || response.statusText || "Route failed");
+        summary.textContent = typeof message === "string" ? message : JSON.stringify(message);
+        return;
+      }
+      const leg = data.trip.legs[0];
+      const coords = decodePolyline(leg.shape, 6);
+      if (routeLine) map.removeLayer(routeLine);
+      routeLine = L.polyline(coords, { color: "#1d4ed8", weight: 5 }).addTo(map);
+      map.fitBounds(routeLine.getBounds(), { padding: [40, 40] });
+      const km = data.trip.summary.length;
+      const minutes = data.trip.summary.time / 60;
+      summary.textContent = km.toFixed(2) + " km, " + minutes.toFixed(1) + " min";
+      leg.maneuvers.forEach(function (m) {
+        const item = document.createElement("li");
+        item.textContent = m.instruction;
+        steps.appendChild(item);
+      });
+    }
+
+    map.on("click", function (event) {
+      if (points.length >= 2) clearRoute();
+      points.push(event.latlng);
+      const marker = L.circleMarker(event.latlng, {
+        radius: 7,
+        color: points.length === 1 ? "#15803d" : "#b91c1c",
+        fillColor: points.length === 1 ? "#22c55e" : "#ef4444",
+        fillOpacity: 1,
+        weight: 2
+      }).addTo(map);
+      markers.push(marker);
+      if (points.length === 2) route().catch(function (err) { summary.textContent = String(err); });
+    });
+
+    costing.addEventListener("change", function () {
+      if (points.length === 2) route().catch(function (err) { summary.textContent = String(err); });
+    });
+    document.getElementById("clear").addEventListener("click", clearRoute);
+  </script>
+</body>
+</html>
