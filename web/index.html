@@ -16,8 +16,8 @@
     }
     h1 { font-size: 16px; margin: 0 0 8px; font-weight: 600; }
     label { display: block; margin: 8px 0 4px; font-size: 12px; color: #444; }
-    select, button { font: inherit; }
-    select { width: 100%; padding: 4px; }
+    select, button, input { font: inherit; }
+    select, input { width: 100%; box-sizing: border-box; padding: 4px; }
     .row { display: flex; gap: 8px; margin-top: 10px; }
     button { flex: 1; padding: 6px 8px; cursor: pointer; }
     #summary { margin-top: 10px; min-height: 1.2em; }
@@ -36,10 +36,15 @@
       <option value="bicycle">Bicycle</option>
       <option value="pedestrian">Foot</option>
     </select>
+    <label for="origin">Origin</label>
+    <input id="origin" type="text" placeholder="Latitude, longitude" aria-label="Origin latitude, longitude">
+    <label for="dest">Destination</label>
+    <input id="dest" type="text" placeholder="Latitude, longitude" aria-label="Destination latitude, longitude">
     <div class="row">
+      <button id="go" type="button">Route</button>
       <button id="clear" type="button">Clear</button>
     </div>
-    <div id="summary">Click the map to set a start, then a destination.</div>
+    <div id="summary">Enter coordinates or click the map for a start, then a destination.</div>
     <ol id="steps"></ol>
     <p class="hint">Routes use the local Valhalla server.</p>
   </aside>
@@ -58,6 +63,27 @@
     const summary = document.getElementById("summary");
     const steps = document.getElementById("steps");
     const costing = document.getElementById("costing");
+    const originField = document.getElementById("origin");
+    const destField = document.getElementById("dest");
+
+    function formatPoint(point) {
+      return point.lat.toFixed(6) + ", " + point.lng.toFixed(6);
+    }
+
+    function writeFields() {
+      originField.value = points[0] ? formatPoint(points[0]) : "";
+      destField.value = points[1] ? formatPoint(points[1]) : "";
+    }
+
+    function readPair(value) {
+      const parts = value.split(",");
+      if (parts.length !== 2) return null;
+      const lat = Number(parts[0].trim());
+      const lon = Number(parts[1].trim());
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180)
+        return null;
+      return L.latLng(lat, lon);
+    }
 
     function decodePolyline(str, precision) {
       const factor = Math.pow(10, precision);
@@ -92,7 +118,36 @@
         routeLine = null;
       }
       steps.replaceChildren();
-      summary.textContent = "Click the map to set a start, then a destination.";
+      writeFields();
+      summary.textContent = "Enter coordinates or click the map for a start, then a destination.";
+    }
+
+    function placeMarkers() {
+      markers.splice(0).forEach(function (m) { map.removeLayer(m); });
+      points.forEach(function (latlng, index) {
+        const marker = L.circleMarker(latlng, {
+          radius: 7,
+          color: index === 0 ? "#15803d" : "#b91c1c",
+          fillColor: index === 0 ? "#22c55e" : "#ef4444",
+          fillOpacity: 1,
+          weight: 2
+        }).addTo(map);
+        markers.push(marker);
+      });
+    }
+
+    function routeFromFields() {
+      const origin = readPair(originField.value);
+      const dest = readPair(destField.value);
+      if (!origin || !dest) {
+        summary.textContent = "Enter origin and destination as latitude, longitude.";
+        return;
+      }
+      points.length = 0;
+      points.push(origin, dest);
+      writeFields();
+      placeMarkers();
+      route().catch(function (err) { summary.textContent = String(err); });
     }
 
     async function route() {
@@ -132,21 +187,21 @@
     map.on("click", function (event) {
       if (points.length >= 2) clearRoute();
       points.push(event.latlng);
-      const marker = L.circleMarker(event.latlng, {
-        radius: 7,
-        color: points.length === 1 ? "#15803d" : "#b91c1c",
-        fillColor: points.length === 1 ? "#22c55e" : "#ef4444",
-        fillOpacity: 1,
-        weight: 2
-      }).addTo(map);
-      markers.push(marker);
+      writeFields();
+      placeMarkers();
       if (points.length === 2) route().catch(function (err) { summary.textContent = String(err); });
     });
 
     costing.addEventListener("change", function () {
       if (points.length === 2) route().catch(function (err) { summary.textContent = String(err); });
     });
+    document.getElementById("go").addEventListener("click", routeFromFields);
     document.getElementById("clear").addEventListener("click", clearRoute);
+    document.querySelectorAll("#panel input").forEach(function (input) {
+      input.addEventListener("keydown", function (event) {
+        if (event.key === "Enter") routeFromFields();
+      });
+    });
   </script>
 </body>
 </html>
